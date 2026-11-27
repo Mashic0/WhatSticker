@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.widget.Toast
 import com.whatsticker.app.data.model.PackWithStickers
 import com.whatsticker.app.data.provider.StickerContentProvider
+import com.whatsticker.app.domain.pack.transferTypeError
 
 object WhatsAppStickerUtil {
 
@@ -54,6 +55,8 @@ object WhatsAppStickerUtil {
         if (stickers.size > 30) {
             return Pair(false, "WhatsApp permite un máximo de 30 stickers por paquete (actualmente tiene ${stickers.size}).")
         }
+
+        transferTypeError(packWithStickers.pack, stickers)?.let { return Pair(false, it) }
 
         val targetPackage = when {
             isWhatsAppInstalled(context) -> WHATSAPP_PACKAGE

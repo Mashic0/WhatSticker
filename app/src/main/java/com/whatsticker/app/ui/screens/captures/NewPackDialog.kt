@@ -5,13 +5,22 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.whatsticker.app.data.model.CapturedSticker
+import com.whatsticker.app.domain.pack.PackType
+import com.whatsticker.app.domain.pack.resolveCreationType
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewPackDialog(
-    initialStickerCount: Int,
+    sourceCaptures: List<CapturedSticker>,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, publisher: String) -> Unit
+    onConfirm: (name: String, publisher: String, type: PackType) -> Unit
 ) {
+    val initialStickerCount = sourceCaptures.size
+    // Deduced from the source captures; null when there are none (the user must choose)
+    val deducedType = resolveCreationType(sourceCaptures, null)
+    var chosenType by remember { mutableStateOf<PackType?>(null) }
+    val finalType = resolveCreationType(sourceCaptures, chosenType)
     var packName by remember { mutableStateOf("") }
     var publisherName by remember { mutableStateOf("WhatSticker User") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -36,6 +45,30 @@ fun NewPackDialog(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                if (deducedType == null) {
+                    val options = listOf(PackType.ANIMATED to "Animado", PackType.STATIC to "Estático")
+                    Text(
+                        text = "Tipo de paquete *",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        options.forEachIndexed { index, (type, label) ->
+                            SegmentedButton(
+                                selected = chosenType == type,
+                                onClick = { chosenType = type },
+                                shape = SegmentedButtonDefaults.itemShape(index, options.size)
+                            ) {
+                                Text(label)
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Tipo: " + if (deducedType == PackType.ANIMATED) "Animado" else "Estático",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
 
                 OutlinedTextField(
                     value = packName,
@@ -69,13 +102,14 @@ fun NewPackDialog(
         },
         confirmButton = {
             Button(
+                enabled = finalType != null,
                 onClick = {
                     if (packName.isBlank()) {
                         errorMessage = "El nombre del paquete es obligatorio"
                     } else if (publisherName.isBlank()) {
                         errorMessage = "El nombre del creador es obligatorio"
                     } else {
-                        onConfirm(packName.trim(), publisherName.trim())
+                        finalType?.let { onConfirm(packName.trim(), publisherName.trim(), it) }
                     }
                 }
             ) {

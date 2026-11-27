@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.whatsticker.app.data.local.WhatStickerDatabase
 import com.whatsticker.app.data.model.PackWithStickers
+import com.whatsticker.app.ui.components.PackTypeBadge
 import com.whatsticker.app.ui.theme.WhatsAppGreen
 import com.whatsticker.app.util.WhatsAppStickerUtil
 import java.io.File
@@ -147,11 +148,16 @@ fun PackItemCard(
                 Spacer(modifier = Modifier.width(16.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = pack.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = pack.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        PackTypeBadge(isAnimated = pack.isAnimated)
+                    }
                     Text(
                         text = "Por ${pack.publisher}",
                         style = MaterialTheme.typography.bodySmall,

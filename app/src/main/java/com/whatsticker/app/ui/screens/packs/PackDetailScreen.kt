@@ -31,7 +31,11 @@ import com.whatsticker.app.data.model.CapturedSticker
 import com.whatsticker.app.ui.components.AnimatedStickerPreview
 import com.whatsticker.app.ui.components.AnimatedStickerThumbnail
 import com.whatsticker.app.ui.theme.WhatsAppGreen
-import com.whatsticker.app.util.ImageUtils
+import com.whatsticker.app.data.repository.StickerPackRepository
+import com.whatsticker.app.domain.pack.AssignCapturesUseCase
+import com.whatsticker.app.domain.pack.capturesCompatibleWithPack
+import com.whatsticker.app.domain.pack.showGalleryAction
+import com.whatsticker.app.ui.components.PackTypeBadge
 import com.whatsticker.app.util.WhatsAppStickerUtil
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -50,8 +54,14 @@ fun PackDetailScreen(
     val scope = rememberCoroutineScope()
     val db = remember { WhatStickerDatabase.getInstance(context) }
 
+    val repository = remember { StickerPackRepository.getInstance(context) }
+    val assignCaptures = remember { AssignCapturesUseCase(repository) }
+
     val packWithStickers by db.stickerDao().getPackWithStickers(packId).collectAsState(initial = null)
     val unassignedStickers by db.stickerDao().getUnassignedStickers().collectAsState(initial = emptyList())
+    val compatibleCaptures = packWithStickers?.pack?.let {
+        capturesCompatibleWithPack(unassignedStickers, it.isAnimated)
+    } ?: emptyList()
 
     var showAddFromUnassignedDialog by remember { mutableStateOf(false) }
     var showDeletePackConfirm by remember { mutableStateOf(false) }
@@ -74,30 +84,13 @@ fun PackDetailScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
-            scope.launch(Dispatchers.IO) {
-                try {
-                    val inputStream = context.contentResolver.openInputStream(uri)
-                    val bitmap = android.graphics.BitmapFactory.decodeStream(inputStream)
-                    if (bitmap != null) {
-                        val processedBytes = ImageUtils.processStickerBitmap(bitmap)
-                        val savedFile = ImageUtils.saveStickerToFile(context, processedBytes, "pack_$packId")
-                        val newSticker = CapturedSticker(
-                            filePath = savedFile.absolutePath,
-                            originalWidth = bitmap.width,
-                            originalHeight = bitmap.height,
-                            packId = packId
-                        )
-                        db.stickerDao().insertSticker(newSticker)
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(context, "Sticker añadido al paquete", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "Error: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
-                    }
-                }
+            scope.launch {
+                val result = repository.importGalleryImage(packId, uri)
+                val message = result.fold(
+                    onSuccess = { "Sticker añadido al paquete" },
+                    onFailure = { "Error: ${it.localizedMessage}" }
+                )
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -181,11 +174,16 @@ fun PackDetailScreen(
                                 Spacer(modifier = Modifier.width(16.dp))
 
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = currentPack.pack.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = currentPack.pack.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        PackTypeBadge(isAnimated = currentPack.pack.isAnimated)
+                                    }
                                     Text(
                                         text = "Creado por: ${currentPack.pack.publisher}",
                                         style = MaterialTheme.typography.bodyMedium,
@@ -237,13 +235,15 @@ fun PackDetailScreen(
                                     Text("De Capturas", style = MaterialTheme.typography.bodySmall)
                                 }
 
-                                OutlinedButton(
-                                    onClick = { galleryLauncher.launch("image/*") },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("De Galería", style = MaterialTheme.typography.bodySmall)
+                                if (showGalleryAction(currentPack.pack.isAnimated)) {
+                                    OutlinedButton(
+                                        onClick = { galleryLauncher.launch("image/*") },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("De Galería", style = MaterialTheme.typography.bodySmall)
+                                    }
                                 }
                             }
                         }
@@ -324,7 +324,7 @@ fun PackDetailScreen(
             onDismissRequest = { showAddFromUnassignedDialog = false },
             title = { Text("Añadir desde Capturas") },
             text = {
-                if (unassignedStickers.isEmpty()) {
+                if (compatibleCaptures.isEmpty()) {
                     Text("No hay capturas sin asignar disponibles. Usa el botón flotante o importa desde la galería.")
                 } else {
                     Column(modifier = Modifier.heightIn(max = 350.dp)) {
@@ -339,17 +339,20 @@ fun PackDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            items(unassignedStickers) { sticker ->
+                            items(compatibleCaptures) { sticker ->
                                 Card(
                                     shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier
                                         .aspectRatio(1f)
                                         .clickable {
-                                            scope.launch(Dispatchers.IO) {
-                                                db.stickerDao().assignStickerToPack(sticker.id, packId)
-                                                withContext(Dispatchers.Main) {
+                                            val pack = packWithStickers?.pack ?: return@clickable
+                                            scope.launch {
+                                                val result = assignCaptures(pack, listOf(sticker))
+                                                if (result.isSuccess) {
                                                     Toast.makeText(context, "Sticker añadido", Toast.LENGTH_SHORT).show()
                                                     showAddFromUnassignedDialog = false
+                                                } else {
+                                                    Toast.makeText(context, "No se pudo añadir el sticker", Toast.LENGTH_SHORT).show()
                                                 }
                                             }
                                         }

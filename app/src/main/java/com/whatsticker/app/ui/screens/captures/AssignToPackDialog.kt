@@ -12,33 +12,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.whatsticker.app.data.model.PackWithStickers
+import com.whatsticker.app.domain.pack.PackType
 
 @Composable
 fun AssignToPackDialog(
-    packs: List<PackWithStickers>,
+    compatiblePacks: List<PackWithStickers>,
+    sourceType: PackType?,
     onDismiss: () -> Unit,
     onSelectPack: (packId: String) -> Unit,
     onCreateNewPack: () -> Unit
 ) {
+    val packs = compatiblePacks
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Asignar a un Paquete", style = MaterialTheme.typography.titleLarge) },
         text = {
             if (packs.isEmpty()) {
-                Column(
-                    modifier = Modifier.padding(vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        "No tienes paquetes creados todavía.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(onClick = onCreateNewPack) {
-                        Text("Crear Nuevo Paquete")
-                    }
-                }
+                Text(
+                    when (sourceType) {
+                        PackType.ANIMATED -> "No hay paquetes de tipo Animado. Crea uno nuevo para estas capturas."
+                        PackType.STATIC -> "No hay paquetes de tipo Estático. Crea uno nuevo para estas capturas."
+                        null -> "No hay paquetes compatibles con la selección."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
             } else {
                 LazyColumn(
                     modifier = Modifier
@@ -49,7 +48,8 @@ fun AssignToPackDialog(
                         ListItem(
                             headlineContent = { Text(packWithStickers.pack.name) },
                             supportingContent = {
-                                Text("${packWithStickers.stickers.size} stickers • Por ${packWithStickers.pack.publisher}")
+                                val typeLabel = if (packWithStickers.pack.isAnimated) "Animado" else "Estático"
+                                Text("$typeLabel • ${packWithStickers.stickers.size} stickers • Por ${packWithStickers.pack.publisher}")
                             },
                             leadingContent = {
                                 Icon(Icons.Default.Folder, contentDescription = null)
@@ -65,10 +65,8 @@ fun AssignToPackDialog(
             }
         },
         confirmButton = {
-            if (packs.isNotEmpty()) {
-                TextButton(onClick = onCreateNewPack) {
-                    Text("+ Crear Nuevo")
-                }
+            TextButton(onClick = onCreateNewPack) {
+                Text("+ Crear Nuevo")
             }
         },
         dismissButton = {

@@ -22,7 +22,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.whatsticker.app.data.repository.StickerPackRepository
+import com.whatsticker.app.domain.pack.CreatePackResult
+import com.whatsticker.app.domain.pack.AssignCapturesUseCase
+import com.whatsticker.app.domain.pack.compatiblePacks
+import com.whatsticker.app.domain.pack.selectionType
+import com.whatsticker.app.domain.pack.captureActions
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -54,11 +62,18 @@ fun CapturesScreen(
     val scope = rememberCoroutineScope()
     val db = remember { WhatStickerDatabase.getInstance(context) }
 
-    val unassignedStickers by db.stickerDao().getUnassignedStickers().collectAsState(initial = emptyList())
-    val packs by db.stickerDao().getAllPacksWithStickers().collectAsState(initial = emptyList())
-
-    var selectedStickerIds by remember { mutableStateOf(setOf<Long>()) }
+    val viewModel: CapturesViewModel = viewModel(
+        factory = CapturesViewModel.Factory(StickerPackRepository.getInstance(context))
+    )
+    val unassignedStickers by viewModel.unassignedStickers.collectAsState()
+    val packs by viewModel.packs.collectAsState()
+    val selectedStickers by viewModel.selectedStickers.collectAsState()
+    val selectedStickerIds = remember(selectedStickers) { selectedStickers.map { it.id }.toSet() }
+    val actions = captureActions(selectedStickerIds.size)
     var showNewPackDialog by remember { mutableStateOf(false) }
+    var newPackSources by remember { mutableStateOf<List<CapturedSticker>>(emptyList()) }
+    var newPackFromAssign by remember { mutableStateOf(false) }
+    val assignCaptures = remember { AssignCapturesUseCase(StickerPackRepository.getInstance(context)) }
     var showAssignDialog by remember { mutableStateOf(false) }
     var stickerToAssign by remember { mutableStateOf<CapturedSticker?>(null) }
     var previewSticker by remember { mutableStateOf<CapturedSticker?>(null) }
@@ -101,7 +116,7 @@ fun CapturesScreen(
     Scaffold(
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = { showNewPackDialog = true },
+                onClick = { newPackSources = selectedStickers; showNewPackDialog = true },
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
                 text = {
                     Text(
@@ -183,16 +198,18 @@ fun CapturesScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            OutlinedButton(
-                                onClick = { galleryLauncher.launch("image/*") },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Importar Imagen")
+                            if (actions.showImport) {
+                                OutlinedButton(
+                                    onClick = { galleryLauncher.launch("image/*") },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Importar Imagen")
+                                }
                             }
 
-                            if (selectedStickerIds.isNotEmpty()) {
+                            if (actions.showAssign) {
                                 Button(
                                     onClick = { showAssignDialog = true },
                                     modifier = Modifier.weight(1f)
@@ -224,7 +241,7 @@ fun CapturesScreen(
                         )
 
                         if (selectedStickerIds.isNotEmpty()) {
-                            TextButton(onClick = { selectedStickerIds = emptySet() }) {
+                            TextButton(onClick = { viewModel.clearSelection() }) {
                                 Text("Deseleccionar todo")
                             }
                         }
@@ -284,6 +301,7 @@ fun CapturesScreen(
                 }
                 items(section.captures, key = { it.id }) { sticker ->
                     val isSelected = selectedStickerIds.contains(sticker.id)
+                    val isDimmed = viewModel.isDimmed(sticker)
 
                     Card(
                         shape = RoundedCornerShape(12.dp),
@@ -293,6 +311,7 @@ fun CapturesScreen(
                         ),
                         modifier = Modifier
                             .aspectRatio(1f)
+                            .alpha(if (isDimmed) 0.35f else 1f)
                             .then(
                                 if (isSelected)
                                     Modifier.border(
@@ -304,23 +323,9 @@ fun CapturesScreen(
                             )
                             .combinedClickable(
                                 onClick = {
-                                    if (selectedStickerIds.isNotEmpty()) {
-                                        selectedStickerIds = if (isSelected) {
-                                            selectedStickerIds - sticker.id
-                                        } else {
-                                            selectedStickerIds + sticker.id
-                                        }
-                                    } else {
-                                        previewSticker = sticker
-                                    }
+                                    if (viewModel.onClick(sticker)) previewSticker = sticker
                                 },
-                                onLongClick = {
-                                    selectedStickerIds = if (isSelected) {
-                                        selectedStickerIds - sticker.id
-                                    } else {
-                                        selectedStickerIds + sticker.id
-                                    }
-                                }
+                                onLongClick = { viewModel.onLongPress(sticker) }
                             )
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {
@@ -367,49 +372,29 @@ fun CapturesScreen(
     // Diálogo para crear nuevo paquete
     if (showNewPackDialog) {
         NewPackDialog(
-            initialStickerCount = selectedStickerIds.size,
-            onDismiss = { showNewPackDialog = false },
-            onConfirm = { name, publisher ->
-                scope.launch(Dispatchers.IO) {
-                    val packId = "pack_${System.currentTimeMillis()}"
-
-                    // Obtener o crear tray icon a partir del primer sticker
-                    val firstStickerFile = if (selectedStickerIds.isNotEmpty()) {
-                        unassignedStickers.firstOrNull { it.id in selectedStickerIds }?.filePath
-                    } else {
-                        unassignedStickers.firstOrNull()?.filePath
-                    }
-
-                    val trayFile = if (firstStickerFile != null) {
-                        val bitmap = ImageUtils.loadBitmapFromFile(firstStickerFile)
-                        if (bitmap != null) {
-                            ImageUtils.createTrayIcon(context, bitmap, packId)
-                        } else {
-                            createDefaultTrayIcon(context, packId)
+            sourceCaptures = newPackSources,
+            onDismiss = {
+                showNewPackDialog = false
+                // Cancelling from "+ Crear Nuevo" returns to the assign dialog; nothing is created or assigned
+                if (newPackFromAssign) showAssignDialog = true
+                newPackFromAssign = false
+            },
+            onConfirm = { name, publisher, type ->
+                scope.launch {
+                    when (val result = viewModel.createPack(name, publisher, newPackSources, type)) {
+                        is CreatePackResult.Success -> {
+                            showNewPackDialog = false
+                            newPackFromAssign = false
+                            stickerToAssign = null
+                            Toast.makeText(context, "¡Paquete '$name' creado!", Toast.LENGTH_SHORT).show()
+                            onNavigateToPack(result.packId)
                         }
-                    } else {
-                        createDefaultTrayIcon(context, packId)
-                    }
-
-                    val newPack = StickerPack(
-                        id = packId,
-                        name = name,
-                        publisher = publisher,
-                        trayImagePath = trayFile.absolutePath
-                    )
-                    db.stickerDao().insertPack(newPack)
-
-                    // Asignar los stickers seleccionados al nuevo paquete
-                    selectedStickerIds.forEach { stickerId ->
-                        db.stickerDao().assignStickerToPack(stickerId, packId)
-                    }
-
-                    selectedStickerIds = emptySet()
-                    showNewPackDialog = false
-
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "¡Paquete '$name' creado!", Toast.LENGTH_SHORT).show()
-                        onNavigateToPack(packId)
+                        is CreatePackResult.InvalidInput -> Toast.makeText(
+                            context, "Revisa el tipo, el nombre y el autor del paquete", Toast.LENGTH_SHORT
+                        ).show()
+                        is CreatePackResult.Failure -> Toast.makeText(
+                            context, "No se pudo crear el paquete. Inténtalo de nuevo", Toast.LENGTH_SHORT
+                        ).show()
                     }
                 }
             }
@@ -418,34 +403,40 @@ fun CapturesScreen(
 
     // Diálogo para asignar a paquete existente
     if (showAssignDialog) {
+        val assignSources = stickerToAssign?.let { listOf(it) } ?: selectedStickers
+        val sourceType = selectionType(assignSources)
         AssignToPackDialog(
-            packs = packs,
+            compatiblePacks = sourceType?.let { compatiblePacks(packs, it) } ?: emptyList(),
+            sourceType = sourceType,
             onDismiss = {
                 showAssignDialog = false
                 stickerToAssign = null
             },
             onSelectPack = { packId ->
-                scope.launch(Dispatchers.IO) {
-                    val targetIds = if (stickerToAssign != null) {
-                        listOf(stickerToAssign!!.id)
+                val target = packs.firstOrNull { it.pack.id == packId }?.pack
+                scope.launch {
+                    val result = if (target == null) {
+                        Result.failure(IllegalStateException("Pack not found"))
                     } else {
-                        selectedStickerIds.toList()
+                        assignCaptures(target, assignSources)
                     }
-
-                    targetIds.forEach { id ->
-                        db.stickerDao().assignStickerToPack(id, packId)
-                    }
-
-                    selectedStickerIds = emptySet()
-                    stickerToAssign = null
-                    showAssignDialog = false
-
-                    withContext(Dispatchers.Main) {
+                    if (result.isSuccess) {
+                        viewModel.clearSelection()
+                        stickerToAssign = null
+                        showAssignDialog = false
                         Toast.makeText(context, "Stickers asignados al paquete", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(
+                            context,
+                            "No se pudieron asignar las capturas a ese paquete",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 }
             },
             onCreateNewPack = {
+                newPackSources = assignSources
+                newPackFromAssign = true
                 showAssignDialog = false
                 showNewPackDialog = true
             }
@@ -545,15 +536,4 @@ fun CapturesScreen(
             }
         )
     }
-}
-
-private fun createDefaultTrayIcon(context: Context, packId: String): File {
-    val bitmap = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
-    val canvas = android.graphics.Canvas(bitmap)
-    val paint = android.graphics.Paint().apply {
-        color = 0xFF25D366.toInt()
-        isAntiAlias = true
-    }
-    canvas.drawCircle(48f, 48f, 44f, paint)
-    return ImageUtils.createTrayIcon(context, bitmap, packId)
 }

@@ -243,7 +243,7 @@ fun SettingsScreen(
                         label = "Invítame un café (Ko-fi)",
                         icon = Icons.Default.LocalCafe,
                         onClick = {
-                            openUrl(context, "https://ko-fi.com")
+                            openUrl(context, "https://ko-fi.com/marcelourgilez")
                         }
                     )
 
@@ -251,7 +251,7 @@ fun SettingsScreen(
                         label = "Donar por PayPal",
                         icon = Icons.Default.Payment,
                         onClick = {
-                            openUrl(context, "https://paypal.me")
+                            openUrl(context, "https://www.paypal.com/ncp/payment/9CAU4P8EUQG4S")
                         }
                     )
 
